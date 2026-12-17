@@ -330,6 +330,30 @@ func TestClose(t *testing.T) {
 	})
 }
 
+// TestSetupClientObject ensures the setup callback receives the *Client itself
+// (not a **Client), so its methods are exposed as callable JS functions.
+func TestSetupClientObject(t *testing.T) {
+	t.Parallel()
+
+	test := newTestState(t)
+	sr := test.tb.Replacer.Replace
+
+	_, err := test.VU.Runtime().RunString(sr(`
+		var onType, closeType;
+		sse.open("HTTPBIN_IP_URL/sse", function(client){
+			onType = typeof client.on;
+			closeType = typeof client.close;
+		});
+		if (onType !== "function") {
+			throw new Error("client.on is not a function: " + onType);
+		}
+		if (closeType !== "function") {
+			throw new Error("client.close is not a function: " + closeType);
+		}
+	`))
+	require.NoError(t, err)
+}
+
 func TestErrors(t *testing.T) {
 	t.Parallel()
 

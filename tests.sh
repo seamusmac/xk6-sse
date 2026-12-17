@@ -38,8 +38,8 @@ try:
         script = Path(directory) / 'integration.js'
         script.write_text(r"""import sse from 'k6/x/sse';
 import {check} from 'k6';
-export const options = {vus:5,iterations:20,thresholds:{checks:['rate==1'],sse_event:['count==120']}};
-export default function () {
+export const options = {vus:5,iterations:20,thresholds:{checks:['rate==1'],sse_event:['count==280']}};
+export default async function () {
  for (const method of ['GET','POST']) {
   let count=0, errors=0, content=true, closed=false;
   const response=sse.open(__ENV.SSE_TEST_URL,{method,body:method==='POST'?'\u007b"ping":true\u007d':undefined}, client=>{
@@ -47,6 +47,20 @@ export default function () {
    client.on('error',()=>{errors++;});
   });
   check(response,{'status 200':r=>r.status===200,'three events':()=>count===3,'correct data':()=>content,'closed':()=>closed,'no errors':()=>errors===0});
+ }
+ // openAsync: a GET and a POST open at the same time, each read until the server ends it (4 events)
+ const clients=['GET','POST'].map(method=>{
+  const state={count:0,content:true,errors:0};
+  const client=sse.openAsync(__ENV.SSE_TEST_URL,{method,body:method==='POST'?JSON.stringify({ping:true}):undefined});
+  client.on('event',event=>{state.count++;state.content=state.content && event.data===`${method}-${state.count}`;});
+  client.on('error',()=>{state.errors++;});
+  return {client,state};
+ });
+ const second=await clients[1].client.waitFor(event=>event.id==='2','5s');
+ check(second,{'async waitFor':e=>e.data==='POST-2'});
+ for (const {client,state} of clients) {
+  const response=await client.closed;
+  check(response,{'async status 200':r=>r.status===200,'async four events':()=>state.count===4,'async correct data':()=>state.content,'async no errors':()=>state.errors===0,'async closed':()=>client.readyState===2});
  }
 }
 """)

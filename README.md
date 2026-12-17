@@ -43,6 +43,53 @@ export default function () {
 }
 ```
 
+### Asynchronous connections
+
+`sse.open()` blocks the VU until the connection is closed. `sse.openAsync(url, [params])` returns a client
+immediately and reads the stream in the background, so a VU can keep several SSE connections open at once
+while it makes other requests. It takes the same `params` as `sse.open()` (`method`, `body`, `headers`, `tags`,
+`jar`, `timeout`) but no setup function. Instead, register handlers on the returned client:
+
+| Member | Description |
+|---|---|
+| `client.on(name, handler)` | `'open'` (receives `{url, status, headers}`), `'event'` (receives `{id, name, comment, data}`), `'error'` (receives an error, `e.error()` is its message) or `'close'` (receives `{url, status, headers, error}`). |
+| `client.waitFor([predicate], [timeout])` | Promise of the next event for which `predicate(event)` is truthy, or the next event at all. `timeout` is in milliseconds or a duration string (`'5s'`). Rejects on timeout or if the connection closes first. |
+| `client.close()` | Closes the connection, including while it is still connecting. |
+| `client.closed` | Promise that resolves with `{url, status, headers, error}` once the connection is closed for any reason. |
+| `client.readyState` | `0` connecting, `1` open, `2` closed, as in the browser `EventSource`. |
+
+Handlers run on the VU's event loop, so they run while the script is awaiting something (a promise, a timer
+from `k6/timers`, `http.asyncRequest()`...), or after the iteration function returns. A blocking call such as
+`sleep()` delays them. The iteration ends only once every connection is closed (by `client.close()`,
+the server, the `timeout` param, or the end of the test). An exception in a handler fails the
+iteration and closes the connection. Errors with no `'error'` handler are logged as warnings.
+
+```javascript
+import sse from "k6/x/sse"
+import http from "k6/http"
+import {check} from "k6"
+
+export default async function () {
+    // Listen for notifications while doing something else
+    const notifications = sse.openAsync("https://example.com/notifications", {
+        headers: {"Authorization": "Bearer XXXX"},
+        timeout: "30s",
+    })
+    notifications.on('event', (event) => console.log(`notification: ${event.data}`))
+
+    // Trigger something the server pushes back, and wait for it
+    // Call waitFor() before triggering, so an event that arrives during http.post() is not missed
+    const approved = notifications.waitFor((event) => event.data.includes('"approved"'), '10s')
+    http.post("https://example.com/approvals", JSON.stringify({amount: 100}))
+    const event = await approved
+    check(event, {"approved": (e) => e.data.includes('approved')})
+
+    notifications.close()
+    const response = await notifications.closed
+    check(response, {"status is 200": (r) => r.status === 200})
+}
+```
+
 ### OpenAI LLM IT Bench example
 
 You can benchmark LLM IT performances like TTFT(Time To First Token), PP(Prompt Processing), TG(Token Generation) and Latency of your LLM inference solution using this extension.

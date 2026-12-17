@@ -1,6 +1,7 @@
 // Package sse implements a k6/x/sse javascript module extension for k6.
-// It provides basic functionality to handle Server-Sent Event over http
-// that *blocks* the event loop while the http connection is opened.
+// It provides basic functionality to handle Server-Sent Event over http.
+// sse.open() *blocks* the event loop while the http connection is opened,
+// sse.openAsync() (see sse_async.go) does not.
 // [SSE API design document]:
 // https://github.com/phymbert/xk6-sse/blob/master/docs/design/021-sse-api.md#proposed-solution
 package sse
@@ -107,7 +108,7 @@ func (mi *sse) Open(url string, args ...sobek.Value) (*HTTPResponse, error) {
 
 	parsedArgs.tagsAndMeta.SetSystemTagOrMetaIfEnabled(state.Options.SystemTags, metrics.TagURL, url)
 
-	client, connEndHook, err := mi.open(ctx, state, rt, url, parsedArgs)
+	client, connEndHook, err := mi.open(ctx, ctx, state, rt, url, parsedArgs)
 	defer connEndHook()
 	if err != nil {
 		// Pass the error to the user script before exiting immediately
@@ -119,7 +120,7 @@ func (mi *sse) Open(url string, args ...sobek.Value) (*HTTPResponse, error) {
 	}
 
 	// Run the user-provided set up function
-	if _, err := parsedArgs.setupFn(sobek.Undefined(), rt.ToValue(&client)); err != nil {
+	if _, err := parsedArgs.setupFn(sobek.Undefined(), rt.ToValue(client)); err != nil {
 		_ = client.closeResponseBody()
 		return nil, err
 	}
@@ -169,10 +170,15 @@ func (mi *sse) Open(url string, args ...sobek.Value) (*HTTPResponse, error) {
 	}
 }
 
-func (mi *sse) open(ctx context.Context, state *lib.State, rt *sobek.Runtime,
+// open sends the request and returns once the response headers are received.
+// ctx is the VU context, used for metrics. The request itself is bound to
+// reqParent: ctx for sse.open(), and a cancelable child of it for
+// sse.openAsync(), so that client.close() can abort a pending connection
+// without dropping the connection metrics.
+func (mi *sse) open(ctx, reqParent context.Context, state *lib.State, rt *sobek.Runtime,
 	url string, args *sseOpenArgs,
 ) (*Client, func(), error) {
-	reqCtx, cancel := context.WithCancel(ctx)
+	reqCtx, cancel := context.WithCancel(reqParent)
 
 	sseClient := Client{
 		ctx:            ctx,
@@ -481,16 +487,8 @@ func parseConnectArgs(state *lib.State, rt *sobek.Runtime, args ...sobek.Value) 
 		return nil, errors.New("last argument to sse.open must be a function")
 	}
 
-	headers := make(http.Header)
-	headers.Set("User-Agent", state.Options.UserAgent.String)
-	tagsAndMeta := state.Tags.GetCurrentValues()
-	parsedArgs := &sseOpenArgs{
-		setupFn:     setupFn,
-		headers:     headers,
-		cookieJar:   state.CookieJar,
-		tagsAndMeta: &tagsAndMeta,
-		timeout:     0,
-	}
+	parsedArgs := newConnectArgs(state)
+	parsedArgs.setupFn = setupFn
 
 	if sobek.IsUndefined(paramsV) || sobek.IsNull(paramsV) {
 		return parsedArgs, nil
@@ -502,6 +500,19 @@ func parseConnectArgs(state *lib.State, rt *sobek.Runtime, args ...sobek.Value) 
 	}
 
 	return parsedArgs, nil
+}
+
+// newConnectArgs returns the default connection arguments for the current VU state.
+func newConnectArgs(state *lib.State) *sseOpenArgs {
+	headers := make(http.Header)
+	headers.Set("User-Agent", state.Options.UserAgent.String)
+	tagsAndMeta := state.Tags.GetCurrentValues()
+	return &sseOpenArgs{
+		headers:     headers,
+		cookieJar:   state.CookieJar,
+		tagsAndMeta: &tagsAndMeta,
+		timeout:     0,
+	}
 }
 
 func parseConnectOptionalArgs(paramsV sobek.Value, rt *sobek.Runtime, parsedArgs *sseOpenArgs) error {
